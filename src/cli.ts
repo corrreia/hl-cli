@@ -7,12 +7,20 @@ import { registerInstanceCommands } from "./commands/instances.ts";
 import { fail } from "./commands/report.ts";
 import { registerService, treeSource } from "./commands/service.ts";
 import type { ServiceDefinition } from "./service.ts";
-import type { Session } from "./session.ts";
+import { registerInitCommand } from "./commands/init.ts";
+import { openStore, type Session } from "./session.ts";
 
 /** Runs `hl` with `args`, the arguments after the program, and returns the exit code. */
 export async function main(args: readonly string[], session: Session): Promise<number> {
 	const expanded = expandInstance(args, session.services);
 	const target = session.services.find((service) => service.id === expanded[0]);
+	// With the setup in 1Password, only commands about the servers read it: one `op` call.
+	if (target !== undefined || expanded[0] === "instances" || expanded[0] === "services") {
+		const opened = await openStore(session);
+		if (opened.isErr()) {
+			return fail(session.io, `Couldn't read hl's setup from 1Password: ${opened.error.message}`);
+		}
+	}
 
 	let parser = yargs([...expanded])
 		.scriptName("hl")
@@ -27,6 +35,7 @@ export async function main(args: readonly string[], session: Session): Promise<n
 		.recommendCommands()
 		.demandCommand(1, "Pick a command; see: hl --help");
 	parser = registerInstanceCommands(parser, session);
+	parser = registerInitCommand(parser, session);
 	for (const service of session.services) {
 		if (service === target) {
 			const source = await treeSource(session, service, requestedInstance(expanded));

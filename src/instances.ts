@@ -74,10 +74,15 @@ export function selectInstance(
 ): Result<SelectedInstance, NoInstances | UnknownInstance | NoDefaultInstance> {
 	const instances = config.instances[service.id] ?? {};
 	const names = instanceNames(config, service.id);
-	const addHint = `hl instances add ${service.id} <name> --url <url> --api-key <key>`;
+	const addHint = `hl instances add ${service.id} <name> --url <url>`;
 	if (names.length === 0) {
+		const fromOnePassword =
+			config.store === undefined ? "\n  If your hl setup is in 1Password, get it with: hl init 1password" : "";
 		return Result.err(
-			new NoInstances({ service: service.id, message: `No ${service.title} instances yet; add one with: ${addHint}` }),
+			new NoInstances({
+				service: service.id,
+				message: `No ${service.title} instances yet; add one with: ${addHint}${fromOnePassword}`,
+			}),
 		);
 	}
 	const name = requested ?? config.defaults[service.id] ?? (names.length === 1 ? names[0] : undefined);

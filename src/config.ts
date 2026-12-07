@@ -3,6 +3,9 @@
  * is the default. It is kept as JSON at `$HL_CONFIG`, or
  * `$XDG_CONFIG_HOME/hl/config.json`, readable only by the user since it
  * holds API keys.
+ *
+ * When the setup is in 1Password (`store`), the file has only where it is,
+ * and `versions`: what this machine's servers reported, as a cache.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -23,7 +26,7 @@ const DetectedSchema = z.strictObject({
 });
 
 /** One server of a service. */
-const InstanceSchema = z.strictObject({
+export const InstanceSchema = z.strictObject({
 	url: z.url({ protocol: /^https?$/ }),
 	/** Where its API key is; none for servers that don't ask for one. */
 	secret: SecretSchema.optional(),
@@ -36,10 +39,27 @@ const InstanceSchema = z.strictObject({
 	pinnedVersion: z.string().min(1).optional(),
 });
 
+/** Where the setup is kept, when not in this file: a 1Password item. */
+const StoreSchema = z.strictObject({
+	kind: z.literal("1password"),
+	/** How `op` signs in: through the desktop app, which asks now and then, or with a service account, which doesn't. */
+	auth: z.enum(["app", "service-account"]),
+	/** The desktop app's account, by ID, when it's signed in to several. */
+	account: z.string().min(1).optional(),
+	vault: z.string().min(1),
+	item: z.string().min(1),
+});
+
 const ConfigSchema = z.strictObject({
+	store: StoreSchema.optional(),
 	instances: z.record(z.string(), z.record(InstanceNameSchema, InstanceSchema)).default({}),
 	defaults: z.record(z.string(), InstanceNameSchema).default({}),
+	/** With `store`: the versions instances reported, by `<service>@<name>`. */
+	versions: z.record(z.string(), DetectedSchema).optional(),
 });
+
+/** Where the setup is kept, when it's in 1Password. */
+export type StoreConfig = z.infer<typeof StoreSchema>;
 
 /** One server of a service, as it is configured. */
 export type InstanceConfig = z.infer<typeof InstanceSchema>;

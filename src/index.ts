@@ -5,6 +5,7 @@
 import { createInterface } from "node:readline/promises";
 import { main } from "./cli.ts";
 import { configPath, loadConfig } from "./config.ts";
+import { onePasswordCli } from "./onepassword.ts";
 import { systemKeyring } from "./secrets.ts";
 import { SERVICES } from "./services/registry.ts";
 import type { Io } from "./session.ts";
@@ -55,6 +56,17 @@ const io: Io = {
 			stdin.pause();
 		}
 	},
+	async ask(question) {
+		if (process.stdin.isTTY !== true) {
+			return undefined;
+		}
+		const prompt = createInterface({ input: process.stdin, output: process.stderr });
+		try {
+			return (await prompt.question(question)).trim();
+		} finally {
+			prompt.close();
+		}
+	},
 	async confirm(question) {
 		if (process.stdin.isTTY !== true) {
 			return undefined;
@@ -83,6 +95,8 @@ if (config.isErr()) {
 		config: config.value,
 		keyring: once(() => systemKeyring()),
 		services: SERVICES,
+		onePassword: (auth) => onePasswordCli(auth, process.env),
+		knownKeys: new Map(),
 		exitCode: 0,
 	});
 }

@@ -12,6 +12,7 @@ import { Result } from "better-result";
 import { NoKeyring, type Keyring, type SecretUnavailable } from "../secrets.ts";
 import type { ServiceDefinition } from "../service.ts";
 import type { Session } from "../session.ts";
+import { FakeOnePassword } from "./fake-onepassword.ts";
 
 /** What one run printed and returned. */
 export interface RunResult {
@@ -32,6 +33,8 @@ export interface RunOptions {
 	readonly tty?: boolean;
 	/** What's typed when hl asks for a secret; undefined for no terminal to ask on. */
 	readonly secret?: string;
+	/** What's typed when hl asks a question, in order; none left means no terminal. */
+	readonly answers?: readonly string[];
 }
 
 /** A keyring in memory, whose keys tests can read. */
@@ -63,6 +66,8 @@ export interface TestHomelabOptions {
 	readonly env?: NodeJS.ProcessEnv;
 	/** The keyring; none, as on a machine without one, when null. */
 	readonly keyring?: MemoryKeyring | null;
+	/** 1Password; a new, empty one when left out. */
+	readonly onePassword?: FakeOnePassword;
 }
 
 /** A homelab in a test: a config file, a clock, the services, and a keyring. */
@@ -70,6 +75,7 @@ export interface TestHomelab {
 	readonly configPath: string;
 	/** The keyring, unless the homelab has none. */
 	readonly keyring: MemoryKeyring | undefined;
+	readonly onePassword: FakeOnePassword;
 	/** The current time; tests move it. */
 	now: Date;
 	run(args: readonly string[], options?: RunOptions): Promise<RunResult>;
@@ -84,16 +90,19 @@ export async function createTestHomelab(
 ): Promise<TestHomelab> {
 	const env = options.env ?? {};
 	const keyring = options.keyring === null ? undefined : (options.keyring ?? new MemoryKeyring());
+	const onePassword = options.onePassword ?? new FakeOnePassword();
 	const dir = await mkdtemp(join(tmpdir(), "hl-test-"));
 	const configPath = join(dir, "config.json");
 	const homelab: TestHomelab = {
 		configPath,
 		keyring,
+		onePassword,
 		now: new Date("2026-10-18T12:00:00Z"),
 		async run(args, options = {}) {
 			let stdout = "";
 			let stderr = "";
 			const asked: string[] = [];
+			const answers = [...(options.answers ?? [])];
 			const loaded = await loadConfig(configPath);
 			if (loaded.isErr()) {
 				throw new Error(loaded.error.message);
@@ -111,6 +120,10 @@ export async function createTestHomelab(
 						asked.push(question);
 						return Promise.resolve(options.secret);
 					},
+					ask: (question) => {
+						asked.push(question);
+						return Promise.resolve(answers.shift());
+					},
 				},
 				env,
 				now: () => homelab.now,
@@ -123,6 +136,8 @@ export async function createTestHomelab(
 							: Result.ok(keyring),
 					),
 				services,
+				onePassword: (auth) => onePassword.client(auth),
+				knownKeys: new Map(),
 				exitCode: 0,
 			};
 			const code = await main(args, session);

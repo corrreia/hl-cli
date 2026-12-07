@@ -368,11 +368,11 @@ describe("versions", () => {
 	it("warns when a server is older than every bundled version", async () => {
 		home.state.version = "8.0.0";
 		const added = await lab.run(["instances", "add", "unifi", "home", "--url", home.url, "--api-key", "home-key"]);
-		expect(added.stderr).toContain("UniFi Network 8.0.0 (commands from 9.1.120)");
+		expect(added.stderr).toContain("UniFi Network 8.0.0 (commands from 9.0.120)");
 
 		const listed = await lab.run(["unifi", "sites", "list"]);
 
-		expect(listed.stderr).toContain("runs 8.0.0, older than any UniFi Network version hl has (oldest: 9.1.120)");
+		expect(listed.stderr).toContain("runs 8.0.0, older than any UniFi Network version hl has (oldest: 9.0.120)");
 	});
 
 	it("gives a 9.x console the 9.x commands", async () => {
@@ -397,7 +397,7 @@ describe("versions", () => {
 		const listed = await lab.run(["unifi", "wifi", "list"]);
 
 		expect(listed.stderr).toContain(
-			"(home runs UniFi Network 10.2.0; this command comes from 10.1.84 and may not exist there)",
+			"(home runs UniFi Network 10.2.0; this command comes from 10.1.85 and may not exist there)",
 		);
 	});
 });

@@ -112,8 +112,12 @@ export async function pull(
 			}),
 		);
 	}
+	// Work out the new copy and the keys it needs, then save it, then write
+	// the keys: a save that fails changes nothing, and a key that fails to
+	// write is put right by the next sync.
 	const local = session.config;
 	const instances: Record<string, Record<string, InstanceConfig>> = {};
+	const writes: { account: string; key: string }[] = [];
 	const added: string[] = [];
 	const changed: string[] = [];
 	for (const [service, named] of Object.entries(remote.setup.instances)) {
@@ -129,10 +133,7 @@ export async function pull(
 					return stored;
 				}
 				if (stored.value !== key) {
-					const set = await keyring.value.set(account, key);
-					if (set.isErr()) {
-						return set;
-					}
+					writes.push({ account, key });
 					keyChanged = before !== undefined;
 				}
 			}
@@ -151,26 +152,44 @@ export async function pull(
 	}
 	const removed: string[] = [];
 	for (const [service, named] of Object.entries(local.instances)) {
-		for (const [name, instance] of Object.entries(named)) {
-			if (instances[service]?.[name] !== undefined) {
-				continue;
-			}
-			removed.push(instanceId(service, name));
-			if (instance.secret?.kind === "keyring") {
-				await keyring.value.delete(instance.secret.account);
+		for (const name of Object.keys(named)) {
+			if (instances[service]?.[name] === undefined) {
+				removed.push(instanceId(service, name));
 			}
 		}
 	}
-	const next: Config = {
-		store: { ...store, synced: session.now().toISOString() },
-		instances,
-		defaults: { ...remote.setup.defaults },
-	};
+	// A default for an instance the item doesn't have would send every command to a sync.
+	const defaults = Object.fromEntries(
+		Object.entries(remote.setup.defaults).filter(([service, name]) => instances[service]?.[name] !== undefined),
+	);
+	const next: Config = { store: { ...store, synced: session.now().toISOString() }, instances, defaults };
 	const saved = await saveConfig(session.configPath, next);
 	if (saved.isErr()) {
 		return saved;
 	}
 	session.config = next;
+
+	for (const { account, key } of writes) {
+		const set = await keyring.value.set(account, key);
+		if (set.isErr()) {
+			return Result.err(new SecretUnavailable({ kind: "keyring", message: `${set.error.message}; run hl sync again` }));
+		}
+	}
+	// Keys nothing uses anymore: of instances gone, or that no longer have one.
+	const used = new Set(
+		Object.values(instances).flatMap((named) =>
+			Object.values(named).flatMap((instance) =>
+				instance.secret?.kind === "keyring" ? [instance.secret.account] : [],
+			),
+		),
+	);
+	for (const named of Object.values(local.instances)) {
+		for (const instance of Object.values(named)) {
+			if (instance.secret?.kind === "keyring" && !used.has(instance.secret.account)) {
+				await keyring.value.delete(instance.secret.account);
+			}
+		}
+	}
 	const total = Object.values(instances).reduce((count, named) => count + Object.keys(named).length, 0);
 	return Result.ok({ added, removed, changed, total });
 }

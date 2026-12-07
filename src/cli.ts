@@ -7,7 +7,7 @@ import { registerInstanceCommands } from "./commands/instances.ts";
 import { fail } from "./commands/report.ts";
 import { registerService, treeSource } from "./commands/service.ts";
 import type { ServiceDefinition } from "./service.ts";
-import { beginChange, registerOnePasswordCommands, syncForMissing } from "./commands/onepassword.ts";
+import { registerOnePasswordCommands, syncForMissing } from "./commands/onepassword.ts";
 import { selectInstance } from "./instances.ts";
 import type { Session } from "./session.ts";
 
@@ -15,23 +15,12 @@ import type { Session } from "./session.ts";
 export async function main(args: readonly string[], session: Session): Promise<number> {
 	const expanded = expandInstance(args, session.services);
 	const target = session.services.find((service) => service.id === expanded[0]);
-	if (session.config.store !== undefined) {
-		// Commands use this machine's copy; 1Password is read only to change
-		// what's synced, or for an instance this machine doesn't have yet.
-		if (
-			expanded[0] === "instances" &&
-			["add", "remove", "rm", "use"].includes(expanded[1] ?? "") &&
-			!isHelp(expanded)
-		) {
-			const failed = await beginChange(session);
-			if (failed !== undefined) {
-				return fail(session.io, failed);
-			}
-		} else if (target !== undefined && !isHelp(expanded) && !expanded.includes("--all")) {
-			const selected = selectInstance(session.config, target, requestedInstance(expanded));
-			if (selected.isErr() && selected.error._tag !== "NoDefaultInstance") {
-				await syncForMissing(session);
-			}
+	// Commands use this machine's copy; 1Password is read to change what's
+	// synced (see beginChange), or for an instance this machine doesn't have yet.
+	if (session.config.store !== undefined && target !== undefined && !isHelp(expanded) && !expanded.includes("--all")) {
+		const selected = selectInstance(session.config, target, requestedInstance(expanded));
+		if (selected.isErr() && selected.error._tag !== "NoDefaultInstance") {
+			await syncForMissing(session);
 		}
 	}
 
@@ -105,6 +94,9 @@ function requestedInstance(args: readonly string[]): string | undefined {
 		}
 		if (arg.startsWith("--instance=")) {
 			return arg.slice("--instance=".length);
+		}
+		if (arg.startsWith("-i=")) {
+			return arg.slice("-i=".length) || undefined;
 		}
 	}
 	return undefined;

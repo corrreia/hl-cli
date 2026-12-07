@@ -111,6 +111,22 @@ const overlay: Overlay = {
 		confirm: "This deletes every voucher matching the filter.",
 	},
 
+	// Hotspot guests (11.1)
+	getGuests: { group: "guests", method: "list" },
+	getGuest: { group: "guests", method: "get" },
+	unauthorizeGuest: { group: "guests", method: "unauthorize" },
+	unauthorizeGuests: {
+		group: "guests",
+		method: "unauthorize-matching",
+		confirm: "This ends hotspot access for every guest matching the filter.",
+	},
+	issuePersonalWifiPassword: { group: "guests.wifi-password", method: "issue" },
+	revokePersonalWifiPassword: {
+		group: "guests.wifi-password",
+		method: "revoke",
+		confirm: "The guest can't connect with this password anymore.",
+	},
+
 	// Switching
 	getLagPage: { group: "switching.lags", method: "list" },
 	getLag: { group: "switching.lags", method: "get" },

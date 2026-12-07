@@ -137,7 +137,6 @@ export async function createTestHomelab(
 					),
 				services,
 				onePassword: (auth) => onePassword.client(auth),
-				knownKeys: new Map(),
 				exitCode: 0,
 			};
 			const code = await main(args, session);

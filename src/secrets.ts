@@ -6,8 +6,6 @@
  *   the service `hl` and the account `<service>/<instance>`.
  * - `command`: a command that prints the key, such as `pass show unifi`.
  * - `env`: an environment variable that holds the key.
- * - `1password`: a secret reference, `op://vault/item/field`, read with the
- *   1Password CLI (`op read`), optionally from a given account.
  * - `file`: the key itself, in the config file, as asked for with
  *   `--store-in-config`.
  *
@@ -26,19 +24,11 @@ const KEYRING_SERVICE = "hl";
 /** How long a key command may take. */
 const COMMAND_TIMEOUT_MS = 60_000;
 
-/** A 1Password secret reference: `op://vault/item/field`, or `op://vault/item/section/field`. */
-export const ONE_PASSWORD_REFERENCE = /^op:\/\/[^/\n]+\/[^/\n]+\/[^\n]+$/;
-
 /** Where an instance's key is. */
 export const SecretSchema = z.discriminatedUnion("kind", [
 	z.strictObject({ kind: z.literal("keyring"), account: z.string().min(1) }),
 	z.strictObject({ kind: z.literal("command"), command: z.string().min(1) }),
 	z.strictObject({ kind: z.literal("env"), name: z.string().min(1) }),
-	z.strictObject({
-		kind: z.literal("1password"),
-		reference: z.string().regex(ONE_PASSWORD_REFERENCE),
-		account: z.string().min(1).optional(),
-	}),
 	z.strictObject({ kind: z.literal("file"), value: z.string().min(1) }),
 ]);
 
@@ -175,8 +165,6 @@ const macKeychain: Keyring = {
 /** What resolving a secret needs. */
 export interface SecretContext {
 	readonly env: NodeJS.ProcessEnv;
-	/** Keys already read from 1Password, by reference, so they aren't read again. */
-	readonly knownKeys?: ReadonlyMap<string, string>;
 	/** The keyring, loaded only when a key is in it. */
 	keyring(): Promise<Result<Keyring, NoKeyring>>;
 }
@@ -197,10 +185,6 @@ export async function resolveSecret(
 		}
 		case "command":
 			return runCommand(secret.command);
-		case "1password": {
-			const known = context.knownKeys?.get(secret.reference);
-			return known === undefined ? readOnePassword(secret.reference, secret.account, context.env) : Result.ok(known);
-		}
 		case "keyring": {
 			const keyring = await context.keyring();
 			if (keyring.isErr()) {
@@ -240,8 +224,6 @@ export function describeSecret(secret: Secret | undefined): string {
 			return `command: ${secret.command}`;
 		case "env":
 			return `$${secret.name}`;
-		case "1password":
-			return `1password: ${secret.reference}${secret.account === undefined ? "" : ` (${secret.account})`}`;
 		case "file":
 			return "config file";
 		default:
@@ -264,43 +246,6 @@ async function runCommand(command: string): Promise<Result<string, SecretUnavail
 			new SecretUnavailable({
 				kind: "command",
 				message: `\`${command}\` failed${detail === "" ? "" : `: ${detail}`}`,
-				cause,
-			}),
-		);
-	}
-}
-
-/**
- * Reads a secret reference with the 1Password CLI. `op` runs directly, not
- * through a shell, so the reference can't be read as shell syntax; it asks
- * to unlock (or for the desktop app's approval) as it needs to.
- */
-async function readOnePassword(
-	reference: string,
-	account: string | undefined,
-	env: NodeJS.ProcessEnv,
-): Promise<Result<string, SecretUnavailable>> {
-	const args = ["read", "--no-newline", ...(account === undefined ? [] : ["--account", account]), reference];
-	try {
-		const { stdout } = await run("op", args, { env, timeout: COMMAND_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
-		return stdout === ""
-			? Result.err(new SecretUnavailable({ kind: "1password", message: `1Password has an empty ${reference}` }))
-			: Result.ok(stdout);
-	} catch (cause: unknown) {
-		if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOENT") {
-			return Result.err(
-				new SecretUnavailable({
-					kind: "1password",
-					message: "The key is in 1Password, but op (the 1Password CLI) isn't installed",
-					cause,
-				}),
-			);
-		}
-		const detail = (stderrOf(cause).split("\n")[0] ?? "").replace(/^\[ERROR\]\s*[\d/: ]*\s*/, "");
-		return Result.err(
-			new SecretUnavailable({
-				kind: "1password",
-				message: `1Password couldn't read ${reference}${detail === "" ? "" : `: ${detail}`}`,
 				cause,
 			}),
 		);

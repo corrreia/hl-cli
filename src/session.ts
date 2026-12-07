@@ -2,10 +2,11 @@
  * One run of `hl`: its input and output, environment, clock, and the
  * configuration it reads and saves.
  */
-import { Result } from "better-result";
-import { saveConfig, type Config, type ConfigIoFailed, type StoreConfig } from "./config.ts";
-import { OnePasswordFailed, type OnePassword, type OnePasswordAuth, type OnePasswordItem } from "./onepassword.ts";
-import { itemSnapshot, readItem, writeItem, type InvalidItem } from "./store.ts";
+import type { Result } from "better-result";
+import { saveConfig, type Config, type ConfigIoFailed } from "./config.ts";
+import type { OnePassword, OnePasswordAuth, OnePasswordFailed } from "./onepassword.ts";
+import type { SecretUnavailable } from "./secrets.ts";
+import { push, type Remote } from "./sync.ts";
 import type { HttpError } from "./http.ts";
 import type { Keyring, NoKeyring } from "./secrets.ts";
 import type { Instance } from "./instances.ts";
@@ -47,128 +48,34 @@ export interface Session {
 	readonly services: readonly ServiceDefinition[];
 	/** 1Password, through `op`, signed in with `auth`. */
 	onePassword(auth: OnePasswordAuth): OnePassword;
-	/** Keys read from 1Password, by reference. */
-	readonly knownKeys: Map<string, string>;
-	/** The 1Password item the setup is in, once read; see {@link openStore}. */
-	store?: { readonly client: OnePassword; item: OnePasswordItem } | undefined;
+	/**
+	 * The 1Password item, as read at the start of a command that changes the
+	 * synced setup; {@link updateConfig} writes the change to it first.
+	 */
+	remote?: Remote | undefined;
 	/** The exit code commands set. */
 	exitCode: number;
 }
 
-/** The keyring account a service account's token is kept under. */
-export const SERVICE_ACCOUNT_KEYRING_ACCOUNT = "1password/service-account";
-
-/** Returns 1Password, signed in as `store` says: through the desktop app, or with the service account's token from the keyring. */
-export async function storeClient(
-	session: Session,
-	store: StoreConfig,
-): Promise<Result<OnePassword, OnePasswordFailed>> {
-	if (store.auth === "app") {
-		return Result.ok(session.onePassword({ account: store.account }));
-	}
-	const keyring = await session.keyring();
-	if (keyring.isErr()) {
-		return Result.err(
-			new OnePasswordFailed({ message: `The service account's token is in the keyring, but ${keyring.error.message}` }),
-		);
-	}
-	const token = await keyring.value.get(SERVICE_ACCOUNT_KEYRING_ACCOUNT);
-	if (token.isErr() || token.value === undefined) {
-		return Result.err(
-			new OnePasswordFailed({
-				message: `The ${keyring.value.name} has no 1Password service account token; run hl init 1password --service-account again`,
-			}),
-		);
-	}
-	return Result.ok(session.onePassword({ serviceAccountToken: token.value }));
-}
-
 /**
- * Reads the setup from the 1Password item the config file points to, when
- * it does: the instances, defaults and keys, in one `op` call. The versions
- * come from the config file, where this machine keeps them.
- */
-export async function openStore(session: Session): Promise<Result<void, OnePasswordFailed | InvalidItem>> {
-	const store = session.config.store;
-	if (store === undefined || session.store !== undefined) {
-		return Result.ok(undefined);
-	}
-	const client = await storeClient(session, store);
-	if (client.isErr()) {
-		return client;
-	}
-	const item = await client.value.getItem(store.vault, store.item);
-	if (item.isErr()) {
-		return item;
-	}
-	const setup = readItem(item.value, session.services);
-	if (setup.isErr()) {
-		return setup;
-	}
-	const versions = session.config.versions ?? {};
-	const instances: Config["instances"] = Object.fromEntries(
-		Object.entries(setup.value.instances).map(([service, named]) => [
-			service,
-			Object.fromEntries(
-				Object.entries(named).map(([name, instance]) => {
-					const detected = versions[`${service}@${name}`];
-					return [name, detected === undefined ? instance : { ...instance, detected }];
-				}),
-			),
-		]),
-	);
-	for (const [reference, key] of setup.value.keys) {
-		session.knownKeys.set(reference, key);
-	}
-	session.config = { ...session.config, instances, defaults: setup.value.defaults };
-	session.store = { client: client.value, item: item.value };
-	return Result.ok(undefined);
-}
-
-/** Returns what the config file keeps when the setup is in 1Password: where it is, and the versions. */
-export function localPart(config: Config): Config {
-	const versions: Record<string, NonNullable<Config["versions"]>[string]> = {};
-	for (const [service, named] of Object.entries(config.instances)) {
-		for (const [name, instance] of Object.entries(named)) {
-			if (instance.detected !== undefined) {
-				versions[`${service}@${name}`] = instance.detected;
-			}
-		}
-	}
-	return { store: config.store, instances: {}, defaults: {}, versions };
-}
-
-/**
- * Saves `config` as the session's configuration: in the config file, or,
- * when the setup is in 1Password, what changed of it in the item, and the
- * versions in the file.
+ * Saves `config` as the session's configuration; when the command syncs
+ * with 1Password, to the item first, so a change that can't be shared
+ * isn't made here either.
  */
 export async function updateConfig(
 	session: Session,
 	config: Config,
-): Promise<Result<void, ConfigIoFailed | OnePasswordFailed>> {
-	if (session.store === undefined || session.config.store === undefined) {
-		const saved = await saveConfig(session.configPath, config);
-		if (saved.isOk()) {
-			session.config = config;
+): Promise<Result<void, ConfigIoFailed | OnePasswordFailed | SecretUnavailable>> {
+	if (session.remote !== undefined && config.store !== undefined) {
+		const pushed = await push(session, session.remote, config);
+		if (pushed.isErr()) {
+			return pushed;
 		}
-		return saved;
 	}
-	if (itemSnapshot(config, session.knownKeys) !== itemSnapshot(session.config, session.knownKeys)) {
-		// What's in the item changed (not only versions): write it.
-		const edited = await session.store.client.editItem(
-			writeItem(session.store.item, config, session.knownKeys, session.services),
-		);
-		if (edited.isErr()) {
-			return edited;
-		}
-		session.store.item = edited.value;
+	const saved = await saveConfig(session.configPath, config);
+	if (saved.isOk()) {
+		session.config = config;
 	}
-	// The pointer stays, whatever the command passed.
-	const next: Config = { ...config, store: session.config.store };
-	const saved = await saveConfig(session.configPath, localPart(next));
-	// The item has the change; the file only has versions, a cache.
-	session.config = next;
 	return saved;
 }
 

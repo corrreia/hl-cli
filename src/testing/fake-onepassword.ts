@@ -33,6 +33,8 @@ export class FakeOnePassword {
 	readonly auths: OnePasswordAuth[] = [];
 	/** The service account token that works, if any; others fail. */
 	serviceAccountToken: string | undefined = "ops_good";
+	/** Whether edits fail, as when the vault is read-only. */
+	failEdits = false;
 	private nextId = 1;
 
 	/** Returns the item tagged hl, or the only item. */
@@ -71,6 +73,9 @@ export class FakeOnePassword {
 			createItem: (vault, item) => call("createItem", () => this.create(vault, item)),
 			editItem: (item) =>
 				call("editItem", () => {
+					if (this.failEdits) {
+						return Result.err(new OnePasswordFailed({ message: "1Password: edits refused" }));
+					}
 					const stored = this.items.get(item.id);
 					if (stored === undefined) {
 						return Result.err(new OnePasswordFailed({ message: `1Password: no item ${item.id}` }));

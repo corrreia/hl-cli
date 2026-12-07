@@ -57,25 +57,27 @@ Without a keyring, hl won't fall back to the config file on its own; it says so 
 works but stays in your shell history.
 The config is `~/.config/hl/config.json` (`$HL_CONFIG` overrides it).
 
-### Your setup in 1Password
+### Syncing with 1Password
 
-Keep every instance, its key and the defaults in 1Password, and any machine signed in to it has them:
+Keep your instances, their keys and the defaults in 1Password, and any machine signed in to it gets them:
 
 ```sh
-hl init 1password                  # first machine: pick a vault; your instances and keys move there
-hl init 1password                  # every other machine: finds it, and that's all
+hl init 1password                  # first machine: pick a vault; your instances and keys go there
+hl init 1password                  # every other machine: finds it and gets them
+hl sync                            # get what other machines added, changed or removed
 ```
 
 hl keeps one Secure Note, `hl`, tagged `hl`: a section per instance (`unifi@home`: url, key, …) and one for the
-defaults. You can read and edit it in 1Password too. The config file then only says where the item is, and caches the
-versions this machine's servers reported; keys move out of the keyring. `hl instances add|remove|use` change the item,
-so every machine sees the change.
+defaults; you can read and edit it in 1Password too (then `hl sync`). Each machine keeps its own copy, the config file
+and the keys in the keyring, and commands use that: they never wait on 1Password or ask you to approve hl.
+1Password is read and written only by `hl init`, `hl sync`, `hl instances add|remove|use` (which change the item
+first, so a change that can't be shared isn't made at all), and when you ask for an instance this machine doesn't
+have yet.
 
-It needs [`op`](https://developer.1password.com/docs/cli/get-started), the 1Password CLI. Each command that needs your
-instances reads the item once (`op` takes about a second; `--help` and the like don't read it). Signed in through the
-desktop app, 1Password asks you to approve hl in each terminal, after 10 minutes idle. To never be asked, use a
+It needs [`op`](https://developer.1password.com/docs/cli/get-started), the 1Password CLI. Through the desktop app,
+1Password asks to approve each sync; to never be asked, use a
 [service account](https://developer.1password.com/docs/service-accounts/) with access to that vault only:
-`hl init 1password --service-account` keeps its token in the system keyring.
+`hl init 1password --service-account` keeps its token in the keyring (run it again to switch).
 
 ## Commands
 

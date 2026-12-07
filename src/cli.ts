@@ -7,18 +7,31 @@ import { registerInstanceCommands } from "./commands/instances.ts";
 import { fail } from "./commands/report.ts";
 import { registerService, treeSource } from "./commands/service.ts";
 import type { ServiceDefinition } from "./service.ts";
-import { registerInitCommand } from "./commands/init.ts";
-import { openStore, type Session } from "./session.ts";
+import { beginChange, registerOnePasswordCommands, syncForMissing } from "./commands/onepassword.ts";
+import { selectInstance } from "./instances.ts";
+import type { Session } from "./session.ts";
 
 /** Runs `hl` with `args`, the arguments after the program, and returns the exit code. */
 export async function main(args: readonly string[], session: Session): Promise<number> {
 	const expanded = expandInstance(args, session.services);
 	const target = session.services.find((service) => service.id === expanded[0]);
-	// With the setup in 1Password, only commands about the servers read it: one `op` call.
-	if (target !== undefined || expanded[0] === "instances" || expanded[0] === "services") {
-		const opened = await openStore(session);
-		if (opened.isErr()) {
-			return fail(session.io, `Couldn't read hl's setup from 1Password: ${opened.error.message}`);
+	if (session.config.store !== undefined) {
+		// Commands use this machine's copy; 1Password is read only to change
+		// what's synced, or for an instance this machine doesn't have yet.
+		if (
+			expanded[0] === "instances" &&
+			["add", "remove", "rm", "use"].includes(expanded[1] ?? "") &&
+			!isHelp(expanded)
+		) {
+			const failed = await beginChange(session);
+			if (failed !== undefined) {
+				return fail(session.io, failed);
+			}
+		} else if (target !== undefined && !isHelp(expanded) && !expanded.includes("--all")) {
+			const selected = selectInstance(session.config, target, requestedInstance(expanded));
+			if (selected.isErr() && selected.error._tag !== "NoDefaultInstance") {
+				await syncForMissing(session);
+			}
 		}
 	}
 
@@ -35,7 +48,7 @@ export async function main(args: readonly string[], session: Session): Promise<n
 		.recommendCommands()
 		.demandCommand(1, "Pick a command; see: hl --help");
 	parser = registerInstanceCommands(parser, session);
-	parser = registerInitCommand(parser, session);
+	parser = registerOnePasswordCommands(parser, session);
 	for (const service of session.services) {
 		if (service === target) {
 			const source = await treeSource(session, service, requestedInstance(expanded));
@@ -77,6 +90,11 @@ export function expandInstance(args: readonly string[], services: readonly Servi
 		return [...args];
 	}
 	return [first.slice(0, at), "--instance", first.slice(at + 1), ...rest];
+}
+
+/** Whether `args` only ask for help or the version. */
+function isHelp(args: readonly string[]): boolean {
+	return args.some((arg) => arg === "--help" || arg === "-h" || arg === "--version");
 }
 
 /** Returns the instance `--instance` (or `-i`) names in `args`, if any. */

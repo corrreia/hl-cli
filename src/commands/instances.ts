@@ -11,7 +11,6 @@ import { describeSecret, resolveSecret, type Keyring, type Secret } from "../sec
 import type { ServiceDefinition } from "../service.ts";
 import { knownVersion, updateConfig, type Session } from "../session.ts";
 import { compareVersions } from "../version.ts";
-import { keyReference } from "../store.ts";
 import { done, fail, warn } from "./report.ts";
 
 /** Registers `hl instances` and `hl services` on `yargs`. */
@@ -189,7 +188,7 @@ async function add(session: Session, args: AddArgs): Promise<number> {
 	if (args["base-path"] !== undefined && !args["base-path"].startsWith("/")) {
 		return fail(io, "--base-path must start with /");
 	}
-	const key = await obtainKey(session, service, name.data, args);
+	const key = await obtainKey(session, service, `${service.id}/${name.data}`, args);
 	if (key.status === "failed") {
 		return fail(io, key.message);
 	}
@@ -238,6 +237,9 @@ async function add(session: Session, args: AddArgs): Promise<number> {
 	};
 	const saved = await updateConfig(session, next);
 	if (saved.isErr()) {
+		if (key.keyring !== undefined) {
+			await key.keyring.delete(`${service.id}/${name.data}`);
+		}
 		return fail(io, saved.error.message);
 	}
 	done(
@@ -267,13 +269,11 @@ type ObtainedKey =
 async function obtainKey(
 	session: Session,
 	service: ServiceDefinition,
-	name: string,
+	account: string,
 	args: AddArgs,
 ): Promise<ObtainedKey> {
 	const { io } = session;
-	const account = `${service.id}/${name}`;
 	const credential = service.credential ?? "API key";
-	const { store } = session;
 	const given = [
 		args["api-key"] !== undefined,
 		args["api-key-cmd"] !== undefined,
@@ -284,16 +284,6 @@ async function obtainKey(
 		return {
 			status: "failed",
 			message: `Give the ${credential} one way: --api-key-cmd, --api-key-env, --api-key-stdin or --api-key`,
-		};
-	}
-
-	if (
-		store !== undefined &&
-		(args["api-key-cmd"] !== undefined || args["api-key-env"] !== undefined || args["store-in-config"])
-	) {
-		return {
-			status: "failed",
-			message: `hl's setup is in 1Password, so the ${credential} goes there too: leave out --api-key-cmd, --api-key-env and --store-in-config`,
 		};
 	}
 
@@ -325,7 +315,7 @@ async function obtainKey(
 
 	// The key itself: check where it will be kept before asking for it.
 	let keyring: Keyring | undefined;
-	if (!args["store-in-config"] && store === undefined) {
+	if (!args["store-in-config"]) {
 		const found = await session.keyring();
 		if (found.isErr()) {
 			return {
@@ -352,12 +342,6 @@ async function obtainKey(
 	}
 	if (value === "") {
 		return { status: "failed", message: `No ${credential} given` };
-	}
-	if (store !== undefined) {
-		// It goes in the item with the rest of the instance, when that is saved.
-		const reference = keyReference(store.item, service.id, name);
-		session.knownKeys.set(reference, value);
-		return { status: "ok", secret: { kind: "1password", reference }, value, keyring: undefined };
 	}
 	return {
 		status: "ok",
@@ -404,16 +388,6 @@ async function remove(session: Session, serviceId: string, name: string): Promis
 	if (instance === undefined) {
 		return fail(session.io, `No ${serviceId} instance named "${name}"`);
 	}
-	if (instance.secret?.kind === "keyring") {
-		const keyring = await session.keyring();
-		const deleted = keyring.isErr() ? undefined : await keyring.value.delete(instance.secret.account);
-		if (deleted === undefined || deleted.isErr()) {
-			warn(
-				session.io,
-				`Couldn't delete ${instance.secret.account}'s key from the keyring; delete it there (service hl)`,
-			);
-		}
-	}
 	const rest = Object.fromEntries(Object.entries(instances).filter(([key]) => key !== name));
 	const defaults = Object.fromEntries(
 		Object.entries(session.config.defaults).filter(([key, value]) => key !== serviceId || value !== name),
@@ -425,6 +399,17 @@ async function remove(session: Session, serviceId: string, name: string): Promis
 	});
 	if (saved.isErr()) {
 		return fail(session.io, saved.error.message);
+	}
+	// Only once it's gone (and from 1Password, when synced): until then the instance needs its key.
+	if (instance.secret?.kind === "keyring") {
+		const keyring = await session.keyring();
+		const deleted = keyring.isErr() ? undefined : await keyring.value.delete(instance.secret.account);
+		if (deleted === undefined || deleted.isErr()) {
+			warn(
+				session.io,
+				`Couldn't delete ${instance.secret.account}'s key from the keyring; delete it there (service hl)`,
+			);
+		}
 	}
 	done(session.io, `Removed ${serviceId}@${name}`);
 	return 0;

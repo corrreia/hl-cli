@@ -145,6 +145,11 @@ interface InitArgs {
 async function init(session: Session, args: InitArgs): Promise<number> {
 	const { io } = session;
 	const current = session.config.store;
+	// Keys are kept in the keyring: check for one before writing to 1Password.
+	const keyring = await session.keyring();
+	if (keyring.isErr()) {
+		return fail(io, `Syncing with 1Password keeps the keys in the keyring, but ${keyring.error.message}`);
+	}
 
 	// How to sign in: as asked, or as before.
 	let auth: Pick<StoreConfig, "auth" | "account">;
@@ -281,17 +286,20 @@ async function init(session: Session, args: InitArgs): Promise<number> {
 		}
 	}
 
-	if (token !== undefined) {
-		const keyring = await session.keyring();
-		const stored = keyring.isErr() ? undefined : await keyring.value.set(SERVICE_ACCOUNT_KEYRING_ACCOUNT, token);
-		if (stored === undefined || stored.isErr()) {
-			return fail(io, "Couldn't keep the service account token in the keyring");
-		}
-	}
 	const store: StoreConfig = { kind: "1password", ...auth, vault: remote.item.vault.id, item: remote.item.id };
 	const pulled = await pull(session, remote, store);
 	if (pulled.isErr()) {
 		return fail(io, pulled.error.message);
+	}
+	// The token goes in only now, so a failed init leaves the one in use.
+	if (token !== undefined) {
+		const stored = await keyring.value.set(SERVICE_ACCOUNT_KEYRING_ACCOUNT, token);
+		if (stored.isErr()) {
+			return fail(
+				io,
+				`Couldn't keep the service account token in the keyring: ${stored.error.message}; run this again`,
+			);
+		}
 	}
 	done(io, `${summary}: ${describe(pulled.value)}`);
 	io.stderr.write(

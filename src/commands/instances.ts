@@ -11,6 +11,7 @@ import { describeSecret, resolveSecret, type Keyring, type Secret } from "../sec
 import type { ServiceDefinition } from "../service.ts";
 import { knownVersion, updateConfig, type Session } from "../session.ts";
 import { compareVersions } from "../version.ts";
+import { beginChange } from "./onepassword.ts";
 import { done, fail, warn } from "./report.ts";
 
 /** Registers `hl instances` and `hl services` on `yargs`. */
@@ -172,6 +173,10 @@ async function add(session: Session, args: AddArgs): Promise<number> {
 	const name = InstanceNameSchema.safeParse(args.name);
 	if (!name.success) {
 		return fail(io, `"${args.name}" can't name an instance: ${name.error.issues[0]?.message ?? "invalid"}`);
+	}
+	const syncing = await beginChange(session);
+	if (syncing !== undefined) {
+		return fail(io, syncing);
 	}
 	if (session.config.instances[service.id]?.[name.data] !== undefined) {
 		return fail(io, `${service.id}@${name.data} already exists; remove it first to change it`);
@@ -383,6 +388,14 @@ function list(session: Session, serviceId: string | undefined, format: "table" |
 }
 
 async function remove(session: Session, serviceId: string, name: string): Promise<number> {
+	// yargs runs the handler before it says a positional is missing.
+	if (serviceId === undefined || name === undefined) {
+		return 1;
+	}
+	const syncing = await beginChange(session);
+	if (syncing !== undefined) {
+		return fail(session.io, syncing);
+	}
 	const instances = session.config.instances[serviceId] ?? {};
 	const instance = instances[name];
 	if (instance === undefined) {
@@ -416,6 +429,14 @@ async function remove(session: Session, serviceId: string, name: string): Promis
 }
 
 async function use(session: Session, serviceId: string, name: string): Promise<number> {
+	// yargs runs the handler before it says a positional is missing.
+	if (serviceId === undefined || name === undefined) {
+		return 1;
+	}
+	const syncing = await beginChange(session);
+	if (syncing !== undefined) {
+		return fail(session.io, syncing);
+	}
 	if (session.config.instances[serviceId]?.[name] === undefined) {
 		return fail(session.io, `No ${serviceId} instance named "${name}"`);
 	}

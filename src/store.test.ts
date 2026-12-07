@@ -241,6 +241,44 @@ describe("syncing", () => {
 		expect(itemField("my notes", "todo")).toBe("upgrade");
 	});
 
+	it("refuses an item whose default isn't an instance name, changing nothing", async () => {
+		const item = onePassword.item();
+		const field = item?.fields?.find((f) => f.section?.label === "defaults" && f.label === "unifi");
+		if (field === undefined) {
+			throw new Error("no default");
+		}
+		field.value = "Home";
+
+		const synced = await laptop.run(["sync"]);
+
+		expect(synced.code).toBe(1);
+		expect(synced.stderr).toContain(`default for unifi, "Home", isn't an instance name`);
+		expect((await laptop.run(["instances", "list"])).code).toBe(0);
+		expect(laptop.keyring?.keys.get("unifi/home")).toBe(KEY);
+	});
+
+	it("drops a default for an instance the item doesn't have", async () => {
+		const item = onePassword.item();
+		const field = item?.fields?.find((f) => f.section?.label === "defaults" && f.label === "unifi");
+		if (field === undefined) {
+			throw new Error("no default");
+		}
+		field.value = "gone";
+
+		await laptop.run(["sync"]);
+
+		expect(await laptop.readConfig()).toMatchObject({ defaults: {} });
+	});
+
+	it("doesn't read 1Password for a change that isn't valid", async () => {
+		onePassword.calls.length = 0;
+
+		const removed = await lab.run(["instances", "remove", "unifi"]);
+
+		expect(removed.code).toBe(1);
+		expect(onePassword.calls).toEqual([]);
+	});
+
 	it("needs hl init first", async () => {
 		const fresh = await createTestHomelab([unifi], { onePassword });
 
@@ -277,6 +315,16 @@ describe("with a service account", () => {
 
 		expect(switched.code).toBe(0);
 		expect(await lab.readConfig()).toMatchObject({ store: { auth: "service-account" } });
+	});
+
+	it("keeps the token in use when a new one can't sync", async () => {
+		await addHome();
+		await lab.run(["init", "1password", "--service-account", "--vault", "HomeLab", "--yes"], { secret: "ops_good" });
+
+		const switched = await lab.run(["init", "1password", "--service-account"], { secret: "ops_bad" });
+
+		expect(switched.code).toBe(1);
+		expect(lab.keyring?.keys.get("1password/service-account")).toBe("ops_good");
 	});
 
 	it("doesn't save a token 1Password refuses", async () => {

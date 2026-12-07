@@ -65,9 +65,17 @@ export function readItem(item: OnePasswordItem, services: readonly ServiceDefini
 		const value = (label: string) => fields.find((field) => field.label === label)?.value || undefined;
 		if (section.label === DEFAULTS_LABEL) {
 			for (const field of fields) {
-				if (field.label !== undefined && known.has(field.label) && field.value) {
-					defaults[field.label] = field.value;
+				if (field.label === undefined || !known.has(field.label) || !field.value) {
+					continue;
 				}
+				if (!InstanceNameSchema.safeParse(field.value).success) {
+					return Result.err(
+						new InvalidItem({
+							message: `The 1Password item's default for ${field.label}, "${field.value}", isn't an instance name (lower-case letters, digits and dashes); fix it in 1Password`,
+						}),
+					);
+				}
+				defaults[field.label] = field.value;
 			}
 			continue;
 		}

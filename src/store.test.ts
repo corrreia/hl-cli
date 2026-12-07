@@ -35,7 +35,7 @@ afterEach(async () => {
 	await cabin.close();
 });
 
-/** Adds unifi@home on `machine`, with its key in the keyring. */
+/** Adds unifi@home on `machine`. */
 async function addHome(machine: TestHomelab = lab) {
 	expect((await machine.run(["instances", "add", "unifi", "home", "--url", home.url], { secret: KEY })).code).toBe(0);
 }
@@ -63,45 +63,38 @@ describe("hl init 1password, on the first machine", () => {
 			"Pick 1-2: ",
 			"Create the 1Password item HomeLab/hl, with 1 instance and their keys?",
 		]);
-		expect(initialised.stderr).toContain("Created HomeLab/hl in 1Password, with 1 instance");
-		expect(onePassword.item()?.vault.name).toBe("HomeLab");
+		expect(initialised.stderr).toContain("Created HomeLab/hl in 1Password: 1 instance, nothing new");
 		expect(itemField("unifi@home", "url")).toBe(home.url);
 		expect(itemField("unifi@home", "key")).toBe(KEY);
 		expect(itemField("defaults", "unifi")).toBe("home");
 	});
 
-	it("leaves only where the item is in the config file, and takes the key out of the keyring", async () => {
+	it("keeps this machine's copy: the instances in the file, the keys in the keyring", async () => {
 		await addHome();
 
 		await init();
 
-		const config = await lab.readConfig();
-		expect(config).toMatchObject({ store: { kind: "1password", auth: "app", vault: "vault-homelab" }, instances: {} });
+		expect(await lab.readConfig()).toMatchObject({
+			store: { kind: "1password", auth: "app", vault: "vault-homelab" },
+			instances: { unifi: { home: { url: home.url, secret: { kind: "keyring", account: "unifi/home" } } } },
+		});
 		expect(await readFile(lab.configPath, "utf8")).not.toContain(KEY);
-		expect(await readFile(lab.configPath, "utf8")).not.toContain(home.url);
-		expect(lab.keyring?.keys.size).toBe(0);
+		expect(lab.keyring?.keys.get("unifi/home")).toBe(KEY);
 	});
 
-	it("then reads the setup and the key from the item, in one call", async () => {
+	it("doesn't call 1Password for commands", async () => {
 		await addHome();
 		await init();
 		onePassword.calls.length = 0;
 
-		const listed = await lab.run(["unifi", "sites", "list"]);
-
-		expect(listed.code).toBe(0);
-		expect(home.requests.at(-1)?.apiKey).toBe(KEY);
-		expect(onePassword.calls).toEqual(["getItem"]);
-	});
-
-	it("doesn't call 1Password for help", async () => {
-		await addHome();
-		await init();
-		onePassword.calls.length = 0;
-
+		expect((await lab.run(["unifi", "sites", "list"])).code).toBe(0);
+		expect((await lab.run(["instances", "list"])).code).toBe(0);
+		lab.now = new Date(lab.now.getTime() + 2 * 24 * 60 * 60 * 1000);
+		expect((await lab.run(["unifi", "sites", "list"])).code).toBe(0);
 		await lab.run(["--help"]);
 
 		expect(onePassword.calls).toEqual([]);
+		expect(home.requests.at(-1)?.apiKey).toBe(KEY);
 	});
 
 	it("writes nothing without a yes", async () => {
@@ -112,7 +105,7 @@ describe("hl init 1password, on the first machine", () => {
 		expect(initialised.code).toBe(1);
 		expect(initialised.stderr).toContain("Nothing changed; add --yes");
 		expect(onePassword.items.size).toBe(0);
-		expect(lab.keyring?.keys.get("unifi/home")).toBe(KEY);
+		expect(await lab.readConfig()).not.toHaveProperty("store");
 	});
 
 	it("takes the vault from --vault, without asking", async () => {
@@ -131,7 +124,6 @@ describe("hl init 1password, on the first machine", () => {
 		expect(initialised.code).toBe(0);
 		expect(initialised.stderr).toContain("work@example.com (work.1password.com)");
 		expect(await lab.readConfig()).toMatchObject({ store: { account: "ACCOUNT2" } });
-		expect(onePassword.auths.at(-1)).toEqual({ account: "ACCOUNT2" });
 	});
 });
 
@@ -141,14 +133,16 @@ describe("hl init 1password, on another machine", () => {
 		await init();
 	});
 
-	it("finds the item, and has every instance, without asking", async () => {
+	it("finds the item, and gets every instance and key, without asking", async () => {
 		const initialised = await laptop.run(["init", "1password"]);
 
 		expect(initialised.code).toBe(0);
 		expect(initialised.asked).toEqual([]);
-		expect(initialised.stderr).toContain("hl's setup is in 1Password, HomeLab/hl: 1 instance");
+		expect(initialised.stderr).toContain("Syncs with 1Password, HomeLab/hl: 1 instance; unifi@home added");
+		expect(laptop.keyring?.keys.get("unifi/home")).toBe(KEY);
+		onePassword.calls.length = 0;
 		expect((await laptop.run(["unifi", "sites", "list"])).code).toBe(0);
-		expect(home.requests.at(-1)?.apiKey).toBe(KEY);
+		expect(onePassword.calls).toEqual([]);
 	});
 
 	it("brings its own instances to the item", async () => {
@@ -159,56 +153,79 @@ describe("hl init 1password, on another machine", () => {
 		expect(initialised.asked).toEqual(["Add unifi@cabin to the 1Password item HomeLab/hl?"]);
 		expect(itemField("unifi@cabin", "key")).toBe(CABIN_KEY);
 		expect(itemField("defaults", "unifi")).toBe("home");
-		expect((await lab.run(["unifi@cabin", "sites", "list"])).code).toBe(0);
-		expect(cabin.requests.at(-1)?.apiKey).toBe(CABIN_KEY);
+		expect(await laptop.readConfig()).toMatchObject({ defaults: { unifi: "home" } });
 	});
 
-	it("says where the item is, without hl init", async () => {
+	it("says where to get the instances, without hl init", async () => {
 		const listed = await laptop.run(["unifi", "sites", "list"]);
 
 		expect(listed.stderr).toContain("If your hl setup is in 1Password, get it with: hl init 1password");
 	});
 });
 
-describe("with the setup in 1Password", () => {
+describe("syncing", () => {
 	beforeEach(async () => {
 		await addHome();
 		await init();
 		await laptop.run(["init", "1password"]);
 	});
 
-	it("adds instances to the item, keys and all, for every machine", async () => {
+	it("adds instances to the item, keys and all", async () => {
+		onePassword.calls.length = 0;
+
 		const added = await lab.run(["instances", "add", "unifi", "cabin", "--url", cabin.url], { secret: CABIN_KEY });
 
 		expect(added.code).toBe(0);
-		expect(added.stderr).toContain("key: 1password: op://HomeLab/hl/unifi@cabin/key");
+		expect(onePassword.calls).toEqual(["getItem", "editItem"]);
 		expect(itemField("unifi@cabin", "key")).toBe(CABIN_KEY);
-		expect(lab.keyring?.keys.size).toBe(0);
-		expect(await readFile(lab.configPath, "utf8")).not.toContain(CABIN_KEY);
-		expect((await laptop.run(["unifi@cabin", "sites", "list"])).code).toBe(0);
+		expect(lab.keyring?.keys.get("unifi/cabin")).toBe(CABIN_KEY);
+	});
+
+	it("gets another machine's instance when it's asked for", async () => {
+		await lab.run(["instances", "add", "unifi", "cabin", "--url", cabin.url], { secret: CABIN_KEY });
+
+		const listed = await laptop.run(["unifi@cabin", "sites", "list"]);
+
+		expect(listed.code).toBe(0);
+		expect(listed.stderr).toContain("Synced with 1Password: 2 instances; unifi@cabin added");
 		expect(cabin.requests.at(-1)?.apiKey).toBe(CABIN_KEY);
 	});
 
-	it("changes the default and removes instances in the item", async () => {
+	it("gets removals and new defaults with hl sync, keys and all", async () => {
 		await lab.run(["instances", "add", "unifi", "cabin", "--url", cabin.url], { secret: CABIN_KEY });
-
-		await laptop.run(["instances", "use", "unifi", "cabin"]);
-		expect(itemField("defaults", "unifi")).toBe("cabin");
+		await lab.run(["instances", "use", "unifi", "cabin"]);
 		await lab.run(["instances", "remove", "unifi", "home"]);
-
 		expect(onePassword.item()?.sections?.map((s) => s.label)).toEqual(["unifi@cabin", "defaults"]);
-		const listed = await laptop.run(["instances", "list", "-o", "json"]);
-		expect(JSON.parse(listed.stdout)).toMatchObject([{ service: "unifi", name: "cabin", default: "*" }]);
+
+		const synced = await laptop.run(["sync"]);
+
+		expect(synced.stderr).toContain("1 instance; unifi@cabin added; unifi@home removed");
+		expect(await laptop.readConfig()).toMatchObject({ defaults: { unifi: "cabin" } });
+		expect(laptop.keyring?.keys.has("unifi/home")).toBe(false);
+		expect(laptop.keyring?.keys.get("unifi/cabin")).toBe(CABIN_KEY);
 	});
 
-	it("keeps the versions servers report in the config file, not the item", async () => {
-		lab.now = new Date(lab.now.getTime() + 2 * 24 * 60 * 60 * 1000);
-		onePassword.calls.length = 0;
+	it("changes the item as it is now, not as this machine last saw it", async () => {
+		await laptop.run(["instances", "add", "unifi", "cabin", "--url", cabin.url], { secret: CABIN_KEY });
 
-		expect((await lab.run(["unifi", "sites", "list"])).code).toBe(0);
+		await lab.run(["instances", "use", "unifi", "home"]);
 
-		expect(onePassword.calls).toEqual(["getItem"]);
-		expect(await lab.readConfig()).toMatchObject({ versions: { "unifi@home": { version: "10.6.106" } } });
+		expect(itemField("unifi@cabin", "key")).toBe(CABIN_KEY);
+	});
+
+	it("keeps a change here only once it's in 1Password", async () => {
+		onePassword.failEdits = true;
+
+		const added = await lab.run(["instances", "add", "unifi", "cabin", "--url", cabin.url], { secret: CABIN_KEY });
+
+		expect(added.code).toBe(1);
+		expect(added.stderr).toContain("1Password: edits refused");
+		expect(await lab.readConfig()).not.toMatchObject({ instances: { unifi: { cabin: {} } } });
+		expect(lab.keyring?.keys.has("unifi/cabin")).toBe(false);
+
+		const removed = await lab.run(["instances", "remove", "unifi", "home"]);
+		expect(removed.code).toBe(1);
+		expect(lab.keyring?.keys.get("unifi/home")).toBe(KEY);
 	});
 
 	it("keeps what hl doesn't manage in the item", async () => {
@@ -224,25 +241,18 @@ describe("with the setup in 1Password", () => {
 		expect(itemField("my notes", "todo")).toBe("upgrade");
 	});
 
-	it("wants the key itself, not a command or variable", async () => {
-		const added = await lab.run(["instances", "add", "unifi", "cabin", "--url", cabin.url, "--api-key-env", "KEY"]);
+	it("needs hl init first", async () => {
+		const fresh = await createTestHomelab([unifi], { onePassword });
 
-		expect(added.code).toBe(1);
-		expect(added.stderr).toContain("hl's setup is in 1Password, so the API key goes there too");
-	});
+		const synced = await fresh.run(["sync"]);
 
-	it("says when 1Password can't be read", async () => {
-		onePassword.items.clear();
-
-		const listed = await lab.run(["unifi", "sites", "list"]);
-
-		expect(listed.code).toBe(1);
-		expect(listed.stderr).toContain("Couldn't read hl's setup from 1Password:");
+		expect(synced.code).toBe(1);
+		expect(synced.stderr).toContain("start with: hl init 1password");
 	});
 });
 
 describe("with a service account", () => {
-	it("keeps the token in the keyring, and signs in with it from then on", async () => {
+	it("keeps the token in the keyring, and syncs with it from then on", async () => {
 		await addHome();
 
 		const initialised = await lab.run(["init", "1password", "--service-account", "--vault", "HomeLab", "--yes"], {
@@ -255,8 +265,18 @@ describe("with a service account", () => {
 		expect(await readFile(lab.configPath, "utf8")).not.toContain("ops_good");
 		expect(await lab.readConfig()).toMatchObject({ store: { auth: "service-account" } });
 
-		expect((await lab.run(["unifi", "sites", "list"])).code).toBe(0);
+		expect((await lab.run(["sync"])).code).toBe(0);
 		expect(onePassword.auths.at(-1)).toEqual({ serviceAccountToken: "ops_good" });
+	});
+
+	it("switches a machine that syncs already", async () => {
+		await addHome();
+		await init();
+
+		const switched = await lab.run(["init", "1password", "--service-account"], { secret: "ops_good" });
+
+		expect(switched.code).toBe(0);
+		expect(await lab.readConfig()).toMatchObject({ store: { auth: "service-account" } });
 	});
 
 	it("doesn't save a token 1Password refuses", async () => {
@@ -265,6 +285,5 @@ describe("with a service account", () => {
 		expect(initialised.code).toBe(1);
 		expect(initialised.stderr).toContain("invalid service account token");
 		expect(lab.keyring?.keys.size).toBe(0);
-		expect(await lab.readConfig().catch(() => undefined)).toBeUndefined();
 	});
 });

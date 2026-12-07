@@ -96,7 +96,6 @@ if (config.isErr()) {
 		keyring: once(() => systemKeyring()),
 		services: SERVICES,
 		onePassword: (auth) => onePasswordCli(auth, process.env),
-		knownKeys: new Map(),
 		exitCode: 0,
 	});
 }
